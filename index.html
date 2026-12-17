@@ -50,7 +50,51 @@ const SETTINGS = {
   breathSeconds: 5.2,    // one slow breath in and out
   hum: true,             // a soft warm hum under the heartbeat
   haptics: true,         // iPhone (iOS 18+) light taps on the heartbeat, best effort
-  arms: { reachDeg: 140, thickness: 0.06, color: [255, 176, 140] }, // how far the arms wrap, band width (fraction of screen), colour
+  // The hug: two arms come out from behind the heart, wrap round its front and hold it.
+  // Positions and sizes are in heart units: the heart is 32 wide, its centre is (0, 0), y points up.
+  hug: {
+    skin: [255, 226, 200],     // hands and wrists
+    sleeve: [150, 172, 222],   // jumper sleeves
+    sleeveRamp: " .:-=+xX#",   // letters for the knit, dark -> bright
+    cuffAt: 0.86,              // where the sleeve ends along the forearm (0 = elbow, 1 = wrist)
+    minAlpha: 0.65,             // faintest arm letter, so the arms read clearly against the heart
+    gap: 1.5,                  // dark outline round arms and fingers, in letters, so they stand out
+    start: 0.22,               // how much of the heart is drawn before the arms appear
+    closeWhileHolding: 0.82,   // how far the arms close while she is still holding (the rest when the hug completes)
+    openWrist: [-2, -14],      // where each forearm points before it closes, from its elbow (x outward, y down);
+                               // the forearm sweeps round from here to across the heart, like a bending arm
+    settleMs: 1800,            // how long the arms take to close fully once the hug completes
+    fadeSpan: 0.25,            // how much of the arms' closing they take to fade in
+    // like a real hug: one arm round the waist, one over the shoulder (drawn in this order; the last lies on top)
+    arms: [
+      { side: -1, shoulder: [-7, 1],  elbow: [-12.5, -4.5], wrist: [5.5, -6] },
+      { side: 1,  shoulder: [10, 9],  elbow: [15, 6.5],     wrist: [-9, 9] },
+    ],
+    sag: 2.6,                  // how much the forearm curves round the heart's front
+    upperR: 1.7,               // upper arm radius
+    wristR: 1.15,              // wrist radius
+    palmR: 1.75,               // palm radius
+    palmLen: 2.4,              // wrist to knuckles
+    fingerR: 0.46,             // finger radius
+    fingers: [3.0, 3.4, 3.2, 2.7], // finger lengths, top to bottom
+    fingerGap: 1.0,           // spacing between fingers
+    curl: 0.9,                 // how far the fingertips bend round the heart's edge (radians)
+    thumb: [2.6, 0.8],         // thumb length, and its angle up from the hand (radians)
+    stillness: 1,           // how much the heart stops turning once it is held (1 = still)
+    squeeze: 0.06,             // how much the heart is pressed in once held
+    squeezePulse: 0.02,       // an extra tight squeeze now and then
+    squeezeEvery: 4.5,         // seconds between those squeezes
+    squeezeWidth: 0.18,        // how long each squeeze lasts (fraction of squeezeEvery)
+    sway: 0.05,                // gentle rocking side to side (radians)
+    swaySeconds: 6.5,          // one rock left and right
+    stroke: 0.45,               // how far the top hand strokes back and forth
+    strokeSeconds: 4,        // one stroke
+    breathLift: 0.35,          // how much the arms rise with each breath
+    lowerStroke: 0,            // how much the lower hand strokes too (0 = only the top hand)
+    upperSegments: 1,          // tubes per upper arm (it is straight)
+    forearmSegments: 10,       // tubes per forearm (more = smoother curve, slower)
+    fingerJoint: 0.55,         // where each finger bends (fraction of its length)
+  },
   nightFrom: 23, nightTo: 6,
   sound: true,           // soft heartbeat while holding
   vibrate: [60, 70, 110],// Android only (iPhone browsers cannot vibrate)
@@ -194,13 +238,118 @@ addEventListener("pointerdown", down, { passive: false });
 addEventListener("pointerup", up); addEventListener("pointercancel", up); addEventListener("blur", up);
 hintEl.textContent = SETTINGS.hint;
 
+// ---- the hug: arms and hands as round tubes (capsules) in the same letter grid as the heart ----
+const HUG_MAT = { skin: 0, sleeve: 1 };
+// Returns groups of capsules in draw order. Back groups hide behind the heart; later groups lie on top.
+// toS maps heart units to screen pixels (it squeezes, rocks and scales with the heart).
+function hugShapes(close, wrap, t, breath, toS, U) {
+  const G = SETTINGS.hug, groups = [];
+  const back = [], fronts = [];
+  const mid = (G.arms.length - 1);
+  G.arms.forEach((arm, ai) => {
+    const s = arm.side, lift = G.breathLift * breath;
+    const sh = [arm.shoulder[0], arm.shoulder[1] + lift], el = [arm.elbow[0], arm.elbow[1] + lift];
+    // the forearm sweeps round from pointing down/forward to across the heart's front, keeping roughly its length
+    const sw = close * Math.PI / 2, cs1 = Math.sin(sw), cc1 = Math.cos(sw);
+    const C = [arm.wrist[0] - el[0], arm.wrist[1] - el[1]], O = [s * G.openWrist[0], G.openWrist[1]];
+    const tw = [el[0] + C[0] * cs1 + O[0] * cc1, el[1] + C[1] * cs1 + O[1] * cc1];
+    const fl = Math.hypot(C[0], C[1]) || 1, dx = C[0] / fl, dy = C[1] / fl;
+    // the top hand strokes along its forearm once the hug has settled
+    const st = wrap * G.stroke * Math.sin(2 * Math.PI * t / G.strokeSeconds) * (ai === mid ? 1 : G.lowerStroke);
+    const wr = [tw[0] + dx * st, tw[1] + dy * st];
+    const cp = [(el[0] + wr[0]) / 2, (el[1] + wr[1]) / 2 - G.sag * close];
+    // upper arm: shoulder hidden behind the heart, out to the elbow at its side
+    const up = [];
+    const N1 = G.upperSegments;
+    for (let i = 0; i < N1; i++) {
+      const f0 = i / N1, f1 = (i + 1) / N1;
+      const p0 = toS(sh[0] + (el[0] - sh[0]) * f0, sh[1] + (el[1] - sh[1]) * f0);
+      const p1 = toS(sh[0] + (el[0] - sh[0]) * f1, sh[1] + (el[1] - sh[1]) * f1);
+      up.push([p0[0], p0[1], G.upperR * U, p1[0], p1[1], G.upperR * U, HUG_MAT.sleeve]);
+    }
+    back.push(up);
+    // forearm: a curve across the heart's front, thinner towards the wrist, sleeve then bare wrist
+    const fr = [];
+    const N2 = G.forearmSegments; let prev = toS(el[0], el[1]), prevR = G.upperR * U;
+    for (let i = 1; i <= N2; i++) {
+      const f = i / N2, a = (1 - f) * (1 - f), b = 2 * f * (1 - f), c = f * f;
+      const x = a * el[0] + b * cp[0] + c * wr[0], y = a * el[1] + b * cp[1] + c * wr[1];
+      const p = toS(x, y), r = (G.upperR + (G.wristR - G.upperR) * f) * U;
+      fr.push([prev[0], prev[1], prevR, p[0], p[1], r, f > G.cuffAt ? HUG_MAT.skin : HUG_MAT.sleeve]);
+      prev = p; prevR = r;
+    }
+    // the hand lies flat on the far side, fingers bending round the heart's edge, thumb up
+    const ex = wr[0] - cp[0], ey = wr[1] - cp[1], el2 = Math.hypot(ex, ey) || 1;
+    const hx = ex / el2, hy = ey / el2;
+    const sg = -arm.side, nx = -hy * sg, ny = hx * sg;          // n points up the heart
+    const pk = [wr[0] + hx * G.palmLen, wr[1] + hy * G.palmLen];
+    const P = (x, y) => toS(x, y), w0 = P(wr[0], wr[1]), k0 = P(pk[0], pk[1]);
+    fr.push([w0[0], w0[1], G.wristR * U, k0[0], k0[1], G.palmR * U, HUG_MAT.skin]);
+    const cu = -G.curl * sg, cc = Math.cos(cu), cs = Math.sin(cu);
+    const bx = hx * cc - hy * cs, by = hx * cs + hy * cc;               // fingertip direction after the bend
+    G.fingers.forEach((len, j) => {
+      const o = ((G.fingers.length - 1) / 2 - j) * G.fingerGap;
+      const r0 = [pk[0] + nx * o, pk[1] + ny * o];
+      const r1 = [r0[0] + hx * len * G.fingerJoint, r0[1] + hy * len * G.fingerJoint];
+      const r2 = [r1[0] + bx * len * (1 - G.fingerJoint), r1[1] + by * len * (1 - G.fingerJoint)];
+      const q0 = P(r0[0], r0[1]), q1 = P(r1[0], r1[1]), q2 = P(r2[0], r2[1]);
+      fr.push([q0[0], q0[1], G.fingerR * U, q1[0], q1[1], G.fingerR * U, HUG_MAT.skin]);
+      fr.push([q1[0], q1[1], G.fingerR * U, q2[0], q2[1], G.fingerR * .85 * U, HUG_MAT.skin]);
+    });
+    const [tl, ta] = G.thumb, tc = Math.cos(ta * sg), ts = Math.sin(ta * sg);
+    const tx = hx * tc - hy * ts, ty = hx * ts + hy * tc;
+    const t0 = [wr[0] + nx * G.palmR * .7, wr[1] + ny * G.palmR * .7], t1 = [t0[0] + tx * tl, t0[1] + ty * tl];
+    const z0 = P(t0[0], t0[1]), z1 = P(t1[0], t1[1]);
+    fr.push([z0[0], z0[1], G.fingerR * 1.15 * U, z1[0], z1[1], G.fingerR * U, HUG_MAT.skin]);
+    fronts.push(fr);
+  });
+  for (const g of back) groups.push({ back: true, caps: g });
+  for (const g of fronts) groups.push({ back: false, caps: g });
+  return groups;
+}
+// shade each letter cell a capsule covers like a lit tube: bright along the middle, dim at the edges.
+// armL: -1 empty, -2 dark outline, else brightness. armG: which group owns the cell (later groups cover earlier ones).
+let armL, armM, armG, armB, armN = 0;
+function rasterHug(groups, cw) {
+  const n = cols * rows;
+  if (n !== armN) { armL = new Float32Array(n); armM = new Uint8Array(n); armG = new Int8Array(n); armB = new Uint8Array(n); armN = n; }
+  armL.fill(-1); armG.fill(-1);
+  const Lx = -.38, Ly = -.52, gap = SETTINGS.hug.gap * cw;
+  groups.forEach((grp, gi) => {
+    for (const [x1, y1, r1, x2, y2, r2, mat] of grp.caps) {
+      const R = Math.max(r1, r2) + gap;
+      const c0 = Math.max(0, Math.floor((Math.min(x1, x2) - R) / cw)), c1 = Math.min(cols - 1, Math.ceil((Math.max(x1, x2) + R) / cw));
+      const r0 = Math.max(0, Math.floor((Math.min(y1, y2) - R) / cell)), rr1 = Math.min(rows - 1, Math.ceil((Math.max(y1, y2) + R) / cell));
+      const vx = x2 - x1, vy = y2 - y1, vv = vx * vx + vy * vy || 1;
+      for (let r = r0; r <= rr1; r++) {
+        const py = (r + .5) * cell;
+        for (let c = c0; c <= c1; c++) {
+          const px = (c + .5) * cw;
+          const t = Math.max(0, Math.min(1, ((px - x1) * vx + (py - y1) * vy) / vv));
+          const qx = x1 + vx * t, qy = y1 + vy * t, rad = r1 + (r2 - r1) * t;
+          const ex = px - qx, ey = py - qy, d2 = ex * ex + ey * ey, rg = rad + gap;
+          if (d2 >= rg * rg) continue;
+          const i = r * cols + c;
+          if (d2 >= rad * rad) {
+            if (armG[i] !== gi) { armL[i] = -2; armG[i] = gi; armB[i] = grp.back ? 1 : 0; }
+            continue;
+          }
+          const nz = Math.sqrt(Math.max(0, 1 - d2 / (rad * rad))), nx = ex / rad, ny = ey / rad;
+          const v = Math.max(.08, .25 + .75 * (nx * Lx + ny * Ly + nz * .76));
+          if (armG[i] !== gi || v > armL[i]) { armL[i] = v; armM[i] = mat; armG[i] = gi; armB[i] = grp.back ? 1 : 0; }
+        }
+      }
+    }
+  });
+}
+
 // ---- draw ----
 let frames = 0, fpsAt = performance.now(), fps = 0, yaw = 0;
 function frame(now) {
   const dt = Math.min(50, now - last); last = now;
   if (!done) { p += (holding ? 1 : -1.6) * dt / SETTINGS.holdMs; p = Math.max(0, Math.min(1, p)); if (p >= 1 && holding) finish(); }
   const k = done ? 1 : ease(p);                 // how much of the heart is drawn
-  const wrap = done ? Math.min(1, (now - doneAt) / 1800) : 0;
+  const wrap = done ? ease(Math.min(1, (now - doneAt) / SETTINGS.hug.settleMs)) : 0;
   if (holding || done) heldFor += dt / 1000;
   beatPh += dt / (60000 / bpmNow());
   const bt = beat(), ph = beatPh % 1;
@@ -233,7 +382,15 @@ function frame(now) {
 
   // 3D heart: rotate, project onto a letter grid, keep the nearest point per cell, shade by light
   yaw += dt / 1000 * SETTINGS.turnSpeed * (holding || done ? 1 : .5);
-  const turn = Math.sin(yaw) * .75, tilt = .12 * Math.sin(now / 3100);
+  // the hug: how far the arms have closed, how tight, and the gentle rocking
+  const G = SETTINGS.hug, tS = done ? (now - doneAt) / 1000 : 0;   // squeezes, strokes and rocking start when the hug completes
+  const armK = Math.max(0, Math.min(1, (k - G.start) / Math.max(1e-6, 1 - G.start)));
+  const close = ease(armK) * G.closeWhileHolding + (1 - G.closeWhileHolding) * wrap;
+  const sqPh = (tS / G.squeezeEvery) % 1, sqBump = Math.exp(-Math.pow((sqPh - .5) / G.squeezeWidth, 2));
+  const sqz = close * G.squeeze + wrap * G.squeezePulse * sqBump;
+  const sqx = 1 - sqz, sqy = 1 + sqz * .4;
+  const roll = wrap * G.sway * Math.sin(2 * Math.PI * tS / G.swaySeconds), cR = Math.cos(roll), sR = Math.sin(roll);
+  const turn = Math.sin(yaw) * .75 * (1 - G.stillness * close), tilt = .12 * Math.sin(now / 3100) * (1 - G.stillness * close);
   const cyw = Math.cos(turn), syw = Math.sin(turn), cp = Math.cos(tilt), sp = Math.sin(tilt);
   const pulse = (1 + (k * .05 + (done ? .02 : 0)) * bt) * (1 + .025 * breath);
   const scale = pulse * Math.min(W * .9, H * .62) / 34 / (cell * .6), aspect = .6;
@@ -247,7 +404,8 @@ function frame(now) {
     const y2 = q.y * cp - z * sp, z2 = q.y * sp + z * cp;
     const nx = q.nx * cyw + q.nz * syw, nz0 = -q.nx * syw + q.nz * cyw;
     const ny = q.ny * cp - nz0 * sp, nz = q.ny * sp + nz0 * cp;
-    const c = Math.round(gc + x * scale), r = Math.round(gr0 - y2 * scale * aspect);
+    const xs = x * sqx, ys = y2 * sqy, xr = xs * cR - ys * sR, yr = xs * sR + ys * cR;
+    const c = Math.round(gc + xr * scale), r = Math.round(gr0 - yr * scale * aspect);
     if (c < 0 || r < 0 || c >= cols || r >= rows) continue;
     const i = r * cols + c;
     if (z2 > zb[i]) { zb[i] = z2; lum[i] = Math.max(.06, nx * L[0] + ny * L[1] + nz * L[2]); edge[i] = q.edge ? 1 : 0; }
@@ -256,45 +414,35 @@ function frame(now) {
   const mix = Math.min(1, k * .55 + wrap * .45);
   const col = SETTINGS.cool.map((v, i) => Math.round(v * (1 - mix) + SETTINGS.warm[i] * mix));
   const ramp = SETTINGS.ramp, cw = cell * .6;
+  // the arms go in the same grid: behind the heart where they come round its back, in front where they hold it
+  const U = scale * cw, ox = (gc + .5) * cw, oy = (gr0 + .5) * cell;
+  const toS = (x, y) => { const xs = x * sqx, ys = y * sqy; return [ox + (xs * cR - ys * sR) * U, oy - (xs * sR + ys * cR) * U]; };
+  const showArms = armK > 0;
+  if (showArms) rasterHug(hugShapes(close, wrap, tS, breath, toS, U), cw);
+  const armFade = Math.min(1, armK / G.fadeSpan);
+  const skinCss = `rgb(${G.skin.join(",")})`, sleeveCss = `rgb(${G.sleeve.join(",")})`, heartCss = `rgb(${col.join(",")})`, sRamp = G.sleeveRamp;
+  const glyph = (rp, v) => rp[Math.min(rp.length - 1, 1 + Math.floor(v * (rp.length - 1)))];
   let letters = 0;
   for (let i = 0; i < n; i++) {
-    if (zb[i] === -1e9) continue;
-    letters++;
-    const v = Math.min(1, lum[i] * (1 + .35 * bt * k) + (edge[i] ? .12 : 0));
-    cx.globalAlpha = .3 + .7 * v;
-    cx.fillStyle = `rgb(${col[0]},${col[1]},${col[2]})`;
-    cx.fillText(ramp[Math.min(ramp.length - 1, 1 + Math.floor(v * (ramp.length - 1)))], (i % cols + .5) * cw, (Math.floor(i / cols) + .5) * cell);
+    const heartHere = zb[i] !== -1e9;
+    const arm = showArms && armG[i] >= 0 && !(armB[i] && heartHere);
+    const x = (i % cols + .5) * cw, y = (Math.floor(i / cols) + .5) * cell;
+    // the heart shows through while the arms are still fading in
+    const heartA = heartHere ? (arm ? 1 - armFade : 1) : 0;
+    if (heartA > 0) {
+      const v = Math.min(1, lum[i] * (1 + .35 * bt * k) + (edge[i] ? .12 : 0));
+      cx.globalAlpha = (.3 + .7 * v) * heartA; cx.fillStyle = heartCss; cx.fillText(glyph(ramp, v), x, y); letters++;
+    }
+    if (!arm || armL[i] === -2) continue;   // the outline round an arm or finger stays dark
+    const v = armL[i], sl = armM[i] === HUG_MAT.sleeve;
+    cx.globalAlpha = (G.minAlpha + (1 - G.minAlpha) * v) * armFade;
+    cx.fillStyle = sl ? sleeveCss : skinCss; cx.fillText(glyph(sl ? sRamp : ramp, v), x, y); letters++;
   }
   cx.globalAlpha = 1;
-  // arms: two bands of letters sweep up from the lower sides and close around her, squeezing on each beat
-  if (k > .005) {
-    const A = SETTINGS.arms, reach = A.reachDeg * Math.PI / 180 * ease(Math.min(1, k * 1.15));
-    const squeeze = 1 - .02 * bt * k - .015 * breath - .05 * wrap;
-    const rx = W * .43 * squeeze * (1.12 - .12 * k), ry = H * .4 * squeeze * (1.1 - .1 * k);
-    const band = Math.min(W, H) * A.thickness, layers = Math.max(3, Math.round(band / (cell * .9)));
-    cx.font = font;
-    for (const side of [-1, 1]) {                       // -1 = left arm, +1 = right arm
-      const start = side < 0 ? Math.PI * 1.32 : Math.PI * 1.68;   // lower-left / lower-right
-      const steps = Math.max(8, Math.round(reach * Math.max(rx, ry) / (cell * .62)));
-      for (let s = 0; s <= steps; s++) {
-        const f = s / steps, ang = start + side * reach * f;      // sweep up the sides and over the top
-        const tip = Math.min(1, (1 - f) * 6);                       // the hand end tapers
-        for (let l = 0; l < layers; l++) {
-          const off = (l / (layers - 1) - .5) * band * (.45 + .55 * tip);
-          const x = W / 2 + Math.cos(ang) * (rx + off), y = H / 2 - Math.sin(ang) * (ry + off * .9);
-          const inner = 1 - Math.abs(l / (layers - 1) - .35);       // brighter towards the inside of the arm
-          const bri = Math.min(1, (.35 + .65 * inner) * (.75 + .25 * bt) * (.6 + .4 * k));
-          cx.globalAlpha = .25 + .6 * bri * (.4 + .6 * tip);
-          cx.fillStyle = `rgb(${A.color.join(",")})`;
-          cx.fillText(SETTINGS.ramp[Math.min(SETTINGS.ramp.length - 1, 2 + Math.floor(bri * (SETTINGS.ramp.length - 3)))], x, y);
-        }
-      }
-    }
-    cx.globalAlpha = 1;
-  }
 
   // sparkle on the drawing edge, like the reel's star
-  if (front && k > .01 && k < .99) {
+  const fi = front ? front[1] * cols + front[0] : -1, covered = fi >= 0 && armK > 0 && armG[fi] >= 0 && !armB[fi];
+  if (front && !covered && k > .01 && k < .99) {
     cx.fillStyle = "#fff"; cx.font = `${cell * 1.6}px ui-monospace,Menlo,monospace`;
     cx.fillText(Math.floor(now / 90) % 2 ? "*" : "+", (front[0] + .5) * cw, (front[1] + .5) * cell);
   }
